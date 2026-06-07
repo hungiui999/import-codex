@@ -17,12 +17,14 @@ Không cần `npm install` – chỉ dùng Node core (Node ≥ 18, đã đi kèm
 ## 1. Cách dùng nhanh
 
 1. Bỏ một hoặc nhiều file JSON / ZIP / cả thư mục vào `tokens\` (mỗi tài khoản 1 file, hoặc gộp trong ZIP).
-2. **Nhấp đôi** `import.cmd` – xong.
+2. Chạy tool:
+   - **Windows**: Nhấp đôi `import.cmd` – xong.
+   - **macOS**: Nhấp đôi `import.command` – xong.
 
 Mặc định CLI sẽ **không** dừng 9router để tránh ghi đè. Nếu 9router đang chạy:
 
 - Thêm cờ `--force-stop` (CLI) **hoặc**
-- Mở GUI bằng `gui.cmd` và để mặc định bật ô "Tự động dừng & khởi động lại 9router".
+- Mở GUI (bằng `gui.cmd` trên Windows hoặc `gui.command` trên macOS) và để mặc định bật ô "Tự động dừng & khởi động lại 9router".
 
 Sau khi xong, mở dashboard 9router → các Account mới sẽ xuất hiện trong mục **Providers → Codex/ChatGPT**.
 
@@ -114,7 +116,7 @@ node .\import.js .\tokens --db D:\tmp\db.json --no-restart
 
 ## 4. GUI cục bộ
 
-Nhấp đôi `gui.cmd`. Tool spawn 1 web server cục bộ trên `127.0.0.1` rồi mở trình duyệt:
+Nhấp đôi `gui.cmd` (hoặc `gui.command` trên macOS). Tool spawn 1 web server cục bộ trên `127.0.0.1` rồi mở trình duyệt:
 
 - Kéo thả các file `.json` / `.zip` hoặc cả thư mục vào ô.
 - Nhấn **Kiểm tra token** để xem trước (email / hết hạn / refresh-tail).
