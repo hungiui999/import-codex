@@ -10,7 +10,8 @@
   },
   "scripts": {
     "start": "node import.js",
-    "gui": "node gui.js"
+    "gui": "node gui.js",
+    "test": "node --test tests/"
   },
   "engines": {
     "node": ">=18"
