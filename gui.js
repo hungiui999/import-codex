@@ -99,6 +99,18 @@ guiHtml = guiHtml.replace(
   `placeholder="${dbPathDisplay}" data-default="${dbPathDisplay}" data-backend="${dbBackend}"`
 );
 
+// Shared upload filtering — used by both /api/parse and /api/import.
+function filterValidUploads(body) {
+  return Array.isArray(body.files)
+    ? body.files.filter(
+        (f) =>
+          f &&
+          typeof f.name === 'string' &&
+          (typeof f.text === 'string' || typeof f.zip === 'string')
+      )
+    : [];
+}
+
 // Reject obviously oversized ZIP uploads up front so the user gets a clear
 // error message instead of a generic "payload too large".
 function validateZipSizes(uploads) {
@@ -132,14 +144,7 @@ const server = http.createServer(async (req, res) => {
     try {
       const raw = await readBody(req);
       const body = JSON.parse(raw);
-      const uploads = Array.isArray(body.files)
-        ? body.files.filter(
-            (f) =>
-              f &&
-              typeof f.name === 'string' &&
-              (typeof f.text === 'string' || typeof f.zip === 'string')
-          )
-        : [];
+      const uploads = filterValidUploads(body);
       const sizeCheck = validateZipSizes(uploads);
       if (!sizeCheck.ok) {
         sendJson(res, 200, { ok: false, error: sizeCheck.error });
@@ -157,14 +162,7 @@ const server = http.createServer(async (req, res) => {
     try {
       const raw = await readBody(req);
       const body = JSON.parse(raw);
-      const inputUploads = Array.isArray(body.files)
-        ? body.files.filter(
-            (f) =>
-              f &&
-              typeof f.name === 'string' &&
-              (typeof f.text === 'string' || typeof f.zip === 'string')
-          )
-        : [];
+      const inputUploads = filterValidUploads(body);
       const sizeCheck = validateZipSizes(inputUploads);
       if (!sizeCheck.ok) {
         sendJson(res, 200, { ok: false, message: sizeCheck.error, parsed: [] });

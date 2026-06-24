@@ -597,8 +597,7 @@ function ensureConfigToml({ baseUrl, log = () => {} }) {
   // Ensure trailing newline, no triple-blank tail.
   text = text.replace(/\n{3,}$/g, '\n\n').replace(/\s*$/, '\n');
 
-  const dir = path.dirname(file);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  ensureDir(path.dirname(file));
   fs.writeFileSync(file, text, 'utf8');
   log(`Đã cập nhật ${file}`);
   return file;
@@ -616,8 +615,7 @@ function ensureAuthJson({ apiKey, log = () => {} }) {
   // Backup once, only if file existed and was non-empty.
   try {
     if (fs.existsSync(file) && fs.statSync(file).size > 0) {
-      const ts = new Date().toISOString().replace(/[:.]/g, '-');
-      fs.copyFileSync(file, `${file}.bak-${ts}`);
+      fs.copyFileSync(file, `${file}.bak-${backupTimestamp()}`);
     }
   } catch (_) {
     /* best effort */
@@ -627,8 +625,7 @@ function ensureAuthJson({ apiKey, log = () => {} }) {
   // Preserve cur.tokens / cur.last_refresh if present — Codex CLI ignores
   // them once auth_mode = apikey, but keeping them doesn't hurt.
 
-  const dir = path.dirname(file);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  ensureDir(path.dirname(file));
   fs.writeFileSync(file, JSON.stringify(cur, null, 2), 'utf8');
   log(`Đã cập nhật ${file} (auth_mode=apikey, OPENAI_API_KEY=sk-…${apiKey.slice(-6)})`);
   return file;
@@ -718,12 +715,7 @@ function getPidsOnPort(port) {
       ],
       { encoding: 'utf8', windowsHide: true, timeout: 8000 }
     );
-    const pids = (out || '')
-      .trim()
-      .split(/[, \r\n]+/)
-      .map((s) => parseInt(s, 10))
-      .filter((n) => Number.isFinite(n) && n > 0);
-    return Array.from(new Set(pids));
+    return parsePids(out, /[, \r\n]+/);
   } catch (_) {
     return [];
   }
@@ -742,12 +734,7 @@ function get9routerCliPids() {
       ['-NoProfile', '-Command', cmd],
       { encoding: 'utf8', windowsHide: true, timeout: 8000 }
     );
-    const pids = (out || '')
-      .trim()
-      .split(/\s+/)
-      .map((s) => parseInt(s, 10))
-      .filter((n) => Number.isFinite(n) && n > 0);
-    return Array.from(new Set(pids));
+    return parsePids(out, /\s+/);
   } catch (_) {
     return [];
   }
@@ -768,6 +755,26 @@ function killPid(pid) {
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+// Shared PID parsing from PowerShell command output.
+function parsePids(output, separator) {
+  const pids = (output || '')
+    .trim()
+    .split(separator)
+    .map((s) => parseInt(s, 10))
+    .filter((n) => Number.isFinite(n) && n > 0);
+  return Array.from(new Set(pids));
+}
+
+// Ensure a directory exists, creating it recursively if needed.
+function ensureDir(dirPath) {
+  if (!fs.existsSync(dirPath)) fs.mkdirSync(dirPath, { recursive: true });
+}
+
+// Generate a filesystem-safe ISO timestamp for backup filenames.
+function backupTimestamp() {
+  return new Date().toISOString().replace(/[:.]/g, '-');
 }
 
 async function stop9router({ log = () => {}, baseUrl = DEFAULT_BASE_URL } = {}) {
@@ -952,8 +959,7 @@ function loadDb(dbPath) {
 
 function backupDb(dbPath) {
   if (!fs.existsSync(dbPath)) return null;
-  const ts = new Date().toISOString().replace(/[:.]/g, '-');
-  const bak = `${dbPath}.bak-${ts}`;
+  const bak = `${dbPath}.bak-${backupTimestamp()}`;
   // For SQLite, copy the .sqlite file. We do NOT copy -wal/-shm because the
   // server is stopped before we touch the DB.
   fs.copyFileSync(dbPath, bak);
@@ -963,8 +969,7 @@ function backupDb(dbPath) {
 function saveDb(dbPath, db) {
   if (isSqlitePath(dbPath) || db.__backend === 'sqlite') {
     const Database = loadBetterSqlite();
-    const dir = path.dirname(dbPath);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    ensureDir(path.dirname(dbPath));
 
     // Open writable. If file doesn't exist, create with a minimal schema
     // matching what 9router itself uses (TEXT id PK + JSON data column).
@@ -1049,8 +1054,7 @@ function saveDb(dbPath, db) {
   }
 
   // Legacy JSON: atomic write via tmp + rename. Strip our internal markers.
-  const dir = path.dirname(dbPath);
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+  ensureDir(path.dirname(dbPath));
   const out = { ...db };
   delete out.__backend;
   delete out.__dbPath;
@@ -1178,33 +1182,15 @@ async function parseUploads(uploads, _opts = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// bulkImport — orchestrator
+// parseInputFiles
 //
-// Steps:
-//   1. Detect 9router. If running:
-//      - dryRun                 -> proceed (read-only).
-//      - forceStop              -> stop, do work, restart.
-//      - noRestart              -> caller wants to write while server is up;
-//                                 we refuse (error code 4) since in-memory db
-//                                 will overwrite our changes.
-//      - default                -> same as forceStop (stop+restart).
-//   2. Backup db.json.
-//   3. Read, parse all input files, merge new entries, atomic write.
-//   4. Restart 9router if it was running and noRestart is false.
-//   5. Return a structured report.
+// Expand disk paths into uploads, parse each one via parseCodexFile. Returns
+// { files, parsed } where `parsed` is a flat list of { file, entry?, source?,
+// error? } objects.  Shared by the CLI (preview) and bulkImport so neither
+// has to duplicate the expand-then-parse loop.
 // ---------------------------------------------------------------------------
 
-async function bulkImport(opts = {}) {
-  const log = typeof opts.log === 'function' ? opts.log : () => {};
-  const dbPath = opts.dbPath || DEFAULT_DB_PATH;
-  const inputs = Array.isArray(opts.inputs) ? opts.inputs : [];
-  const dryRun = !!opts.dryRun;
-  const forceStop = !!opts.forceStop;
-  const noRestart = !!opts.noRestart;
-  const baseUrl = opts.baseUrl || DEFAULT_BASE_URL;
-  const skipDuplicates = opts.skipDuplicates !== false;
-
-  // 0) expand & parse inputs first (fail fast on no files).
+function parseInputFiles(inputs) {
   const files = expandInputs(inputs);
   const parsed = [];
   for (const f of files) {
@@ -1225,6 +1211,52 @@ async function bulkImport(opts = {}) {
       if (r.error) parsed.push({ file: displayName, error: r.error });
       else parsed.push({ file: displayName, entry: r.entry, source: r.source });
     }
+  }
+  return { files, parsed };
+}
+
+// ---------------------------------------------------------------------------
+// bulkImport — orchestrator
+//
+// Steps:
+//   1. Detect 9router. If running:
+//      - dryRun                 -> proceed (read-only).
+//      - forceStop              -> stop, do work, restart.
+//      - noRestart              -> caller wants to write while server is up;
+//                                 we refuse (error code 4) since in-memory db
+//                                 will overwrite our changes.
+//      - default                -> same as forceStop (stop+restart).
+//   2. Backup db.json.
+//   3. Read, parse all input files, merge new entries, atomic write.
+//   4. Restart 9router if it was running and noRestart is false.
+//   5. Return a structured report.
+//
+// Accepts an optional `opts.parsed` array to skip the expand+parse step when
+// the caller has already done it (e.g. the CLI preview path).
+// ---------------------------------------------------------------------------
+
+async function bulkImport(opts = {}) {
+  const log = typeof opts.log === 'function' ? opts.log : () => {};
+  const dbPath = opts.dbPath || DEFAULT_DB_PATH;
+  const inputs = Array.isArray(opts.inputs) ? opts.inputs : [];
+  const dryRun = !!opts.dryRun;
+  const forceStop = !!opts.forceStop;
+  const noRestart = !!opts.noRestart;
+  const baseUrl = opts.baseUrl || DEFAULT_BASE_URL;
+  const skipDuplicates = opts.skipDuplicates !== false;
+
+  // 0) expand & parse inputs first (fail fast on no files).
+  // Accept pre-parsed results so callers that already ran the parse loop
+  // (e.g. CLI preview) don't repeat the work.
+  let files;
+  let parsed;
+  if (Array.isArray(opts.parsed)) {
+    parsed = opts.parsed;
+    files = inputs;
+  } else {
+    const result = parseInputFiles(inputs);
+    files = result.files;
+    parsed = result.parsed;
   }
 
   if (files.length === 0) {
@@ -1411,6 +1443,7 @@ module.exports = {
   readPathAsUploads,
   decodeJwtPayload,
   parseCodexFile,
+  parseInputFiles,
   parseUploads,
   is9routerRunning,
   stop9router,
@@ -1431,5 +1464,8 @@ module.exports = {
     flattenCodexShape,
     stripBom,
     cleanToken,
+    parsePids,
+    ensureDir,
+    backupTimestamp,
   },
 };

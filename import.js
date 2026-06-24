@@ -45,9 +45,7 @@ const path = require('path');
 const {
   DEFAULT_BASE_URL,
   DEFAULT_DB_PATH,
-  expandInputs,
-  readPathAsUploads,
-  parseUploads,
+  parseInputFiles,
   bulkImport,
   is9routerRunning,
 } = require('./importer-core');
@@ -111,8 +109,10 @@ function fmtSource(s) {
   log(`${c.dim('DB:')} ${opts.dbPath}`);
   log(`${c.dim('9router URL:')} ${opts.baseUrl}`);
 
-  // Pre-list parsed files even outside dryRun so user sees something useful.
-  const files = expandInputs(opts.inputs);
+  // Parse all input files once using the shared helper. The result is reused
+  // by both the preview output below and by bulkImport (via opts.parsed) so
+  // we never expand+parse the same files twice.
+  const { files, parsed: parsedRows } = parseInputFiles(opts.inputs);
   if (files.length === 0) {
     log(c.bad('Không tìm thấy file .json hoặc .zip nào để xử lý.'));
     log(
@@ -124,37 +124,9 @@ function fmtSource(s) {
 
   log(c.dim(`Tìm thấy ${files.length} file:`));
 
-  // Build the upload list using the shared core helper so CLI and GUI
-  // behave identically (ZIP expansion, BOM handling, etc).
-  const uploads = [];
-  const fileLabels = new Map(); // upload.name -> human-friendly label
   let parseFails = 0;
-  for (const f of files) {
-    let us;
-    try {
-      us = readPathAsUploads(f);
-    } catch (e) {
-      log(`  ${c.bad(path.basename(f))} – ${c.red('đọc file lỗi: ' + e.message)}`);
-      parseFails++;
-      continue;
-    }
-    if (us.length === 0) {
-      log(`  ${c.bad(path.basename(f))} – ${c.red('ZIP không có entry .json')}`);
-      parseFails++;
-      continue;
-    }
-    for (const u of us) {
-      const label = us.length === 1 ? path.basename(f) : `${path.basename(f)} → ${u.name.split('!').pop()}`;
-      fileLabels.set(u.name, label);
-      uploads.push(u);
-    }
-  }
-
-  // Run the shared parse pipeline so CLI and GUI behave identically.
-  const rows = await parseUploads(uploads);
-
-  for (const row of rows) {
-    const label = fileLabels.get(row.name) || row.name;
+  for (const row of parsedRows) {
+    const label = row.file ? path.basename(row.file) : row.name || '?';
     if (row.error) {
       log(`  ${c.bad(label)} – ${c.red(row.error)}`);
       parseFails++;
@@ -178,7 +150,8 @@ function fmtSource(s) {
   let result;
   try {
     result = await bulkImport({
-      inputs: opts.inputs,
+      inputs: files,
+      parsed: parsedRows,
       dbPath: opts.dbPath,
       baseUrl: opts.baseUrl,
       forceStop: opts.forceStop,
