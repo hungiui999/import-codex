@@ -6,7 +6,7 @@
  * Pure / side-effect-isolated helpers. No npm dependencies — only Node core.
  *
  * Public API:
- *   expandInputs(inputs)               -> string[]   (recursively expand files/dirs to *.json)
+ *   expandInputs(inputs, {log})         -> string[]   (recursively expand files/dirs to *.json)
  *   decodeJwtPayload(jwt)              -> object|null
  *   parseCodexFile(jsonText)           -> { entry?, error?, source }
  *   is9routerRunning(baseUrl)          -> Promise<boolean>
@@ -92,7 +92,7 @@ function loadBetterSqlite() {
 // expandInputs
 // ---------------------------------------------------------------------------
 
-function expandInputs(inputs) {
+function expandInputs(inputs, { log = () => {} } = {}) {
   const files = [];
   const seen = new Set();
   function pushFile(p) {
@@ -105,7 +105,8 @@ function expandInputs(inputs) {
     let entries;
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch (_) {
+    } catch (e) {
+      log(`Cảnh báo: không đọc được thư mục ${dir}: ${e.message}`);
       return;
     }
     for (const ent of entries) {
@@ -520,7 +521,10 @@ function ensureConfigToml({ baseUrl, log = () => {} }) {
   let text = '';
   try {
     text = fs.readFileSync(file, 'utf8');
-  } catch (_) {
+  } catch (e) {
+    if (e.code !== 'ENOENT') {
+      log(`Cảnh báo: không đọc được ${file}: ${e.message} — tạo mới`);
+    }
     text = '';
   }
 
@@ -610,7 +614,10 @@ function ensureAuthJson({ apiKey, log = () => {} }) {
   try {
     cur = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (!cur || typeof cur !== 'object' || Array.isArray(cur)) cur = {};
-  } catch (_) {
+  } catch (e) {
+    if (e.code !== 'ENOENT' && !(e instanceof SyntaxError && !fs.existsSync(file))) {
+      log(`Cảnh báo: không đọc được ${file}: ${e.message} — tạo mới`);
+    }
     cur = {};
   }
   // Backup once, only if file existed and was non-empty.
@@ -619,8 +626,8 @@ function ensureAuthJson({ apiKey, log = () => {} }) {
       const ts = new Date().toISOString().replace(/[:.]/g, '-');
       fs.copyFileSync(file, `${file}.bak-${ts}`);
     }
-  } catch (_) {
-    /* best effort */
+  } catch (e) {
+    log(`Cảnh báo: không backup được ${file}: ${e.message}`);
   }
   cur.OPENAI_API_KEY = apiKey;
   cur.auth_mode = 'apikey';
@@ -670,7 +677,8 @@ function probeHttp(baseUrl, urlPath, timeoutMs) {
     let url;
     try {
       url = new URL(baseUrl);
-    } catch (_) {
+    } catch (e) {
+      console.error(`Cảnh báo: URL không hợp lệ "${baseUrl}": ${e.message}`);
       resolve(false);
       return;
     }
@@ -844,7 +852,9 @@ function expandPcRow(row) {
   if (typeof row.data === 'string' && row.data.trim()) {
     try {
       data = JSON.parse(row.data);
-    } catch (_) {
+    } catch (e) {
+      const rowId = row.id || '(unknown)';
+      console.error(`Cảnh báo: JSON data cột providerConnections bị lỗi (id=${rowId}): ${e.message}`);
       data = {};
     }
   }
@@ -1205,7 +1215,7 @@ async function bulkImport(opts = {}) {
   const skipDuplicates = opts.skipDuplicates !== false;
 
   // 0) expand & parse inputs first (fail fast on no files).
-  const files = expandInputs(inputs);
+  const files = expandInputs(inputs, { log });
   const parsed = [];
   for (const f of files) {
     let uploads;
@@ -1346,10 +1356,10 @@ async function bulkImport(opts = {}) {
     writeError = e.message;
   }
 
-  // 5) restart if it was running and we should
+  // 5) restart if it was running and we should (skip if write failed)
   let restarted = false;
   let restartPid = null;
-  if (wasRunning && !noRestart) {
+  if (wasRunning && !noRestart && !writeError) {
     log('Khởi động lại 9router…');
     const r = start9router({ log });
     if (r.started) {
