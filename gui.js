@@ -27,6 +27,23 @@ const {
 const MAX_BODY = 32 * 1024 * 1024;
 const MAX_ZIP_BYTES_DECODED = Math.floor(MAX_BODY * 0.75);
 
+// Resolve the canonical 9router db directory once at startup so we can
+// validate user-supplied dbPath values against it.
+const ALLOWED_DB_DIR = (() => {
+  const appdata = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+  return path.resolve(path.join(appdata, '9router'));
+})();
+
+function isAllowedDbPath(p) {
+  if (!p || typeof p !== 'string') return true; // will use default
+  const resolved = path.resolve(p);
+  if (!resolved.startsWith(ALLOWED_DB_DIR + path.sep) && resolved !== ALLOWED_DB_DIR) {
+    return false;
+  }
+  if (resolved.includes('..')) return false;
+  return true;
+}
+
 function parseArgs() {
   const a = process.argv.slice(2);
   let port = 0;
@@ -120,10 +137,25 @@ function validateZipSizes(uploads) {
 }
 
 const server = http.createServer(async (req, res) => {
+  // DNS-rebinding protection: reject requests whose Host header does not
+  // point to the loopback interface we're listening on.
+  const host = (req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
+  if (host !== '127.0.0.1' && host !== 'localhost' && host !== '[::1]') {
+    res.writeHead(403);
+    res.end('Forbidden: invalid Host header');
+    return;
+  }
+
   const url = new URL(req.url || '/', 'http://127.0.0.1');
 
   if (req.method === 'GET' && url.pathname === '/') {
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Content-Security-Policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'",
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': 'DENY',
+    });
     res.end(guiHtml);
     return;
   }
@@ -199,9 +231,18 @@ const server = http.createServer(async (req, res) => {
           stagedFiles.push({ path: p, originalName: u.name });
         }
 
+        const userDbPath = typeof body.dbPath === 'string' && body.dbPath ? body.dbPath : undefined;
+        if (userDbPath && !isAllowedDbPath(userDbPath)) {
+          sendJson(res, 400, {
+            ok: false,
+            error: 'dbPath phải nằm trong thư mục 9router (%APPDATA%/9router). Không được ghi ra ngoài.',
+          });
+          return;
+        }
+
         const result = await bulkImport({
           inputs: stagedFiles.map((s) => s.path),
-          dbPath: typeof body.dbPath === 'string' && body.dbPath ? body.dbPath : undefined,
+          dbPath: userDbPath,
           baseUrl: typeof body.baseUrl === 'string' && body.baseUrl ? body.baseUrl : DEFAULT_BASE_URL,
           forceStop: !!body.forceStop,
           noRestart: !!body.noRestart,
