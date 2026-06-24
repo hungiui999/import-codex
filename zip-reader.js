@@ -148,7 +148,10 @@ function readZipEntries(buf, opts = {}) {
     }
 
     if (raw.length !== uncompressedSize) {
-      // Not strictly fatal, but worth noting.
+      console.error(
+        `Cảnh báo ZIP: entry "${name}" kích thước giải nén ` +
+          `(${raw.length}) khác khai báo (${uncompressedSize}) — file có thể bị hỏng`
+      );
     }
 
     out.push({

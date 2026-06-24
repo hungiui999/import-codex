@@ -112,7 +112,7 @@ function fmtSource(s) {
   log(`${c.dim('9router URL:')} ${opts.baseUrl}`);
 
   // Pre-list parsed files even outside dryRun so user sees something useful.
-  const files = expandInputs(opts.inputs);
+  const files = expandInputs(opts.inputs, { log });
   if (files.length === 0) {
     log(c.bad('Không tìm thấy file .json hoặc .zip nào để xử lý.'));
     log(
