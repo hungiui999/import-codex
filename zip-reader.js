@@ -31,6 +31,12 @@ const SIG_ZIP64_EOCD_LOC = 0x07064b50; // ZIP64 EOCD locator
 const U16_MAX = 0xffff;
 const U32_MAX = 0xffffffff;
 
+// Safety limit: refuse to inflate any single entry beyond 200 MiB, and cap
+// total inflated output across all entries at 512 MiB. This defends against
+// zip bombs (e.g. a 1 KB deflate stream that expands to 4 GB).
+const MAX_ENTRY_SIZE = 200 * 1024 * 1024;
+const MAX_TOTAL_INFLATED = 512 * 1024 * 1024;
+
 function findEOCD(buf) {
   // EOCD is at most 22 bytes + comment ≤ 65535 → search the last 65557 bytes.
   const min = Math.max(0, buf.length - (22 + 0xffff));
@@ -84,6 +90,7 @@ function readZipEntries(buf, opts = {}) {
   }
 
   const out = [];
+  let totalInflated = 0;
   let p = cdOffset;
   for (let i = 0; i < totalEntries; i++) {
     if (p + 46 > buf.length) throw new Error('Central directory bị cắt cụt');
@@ -106,6 +113,10 @@ function readZipEntries(buf, opts = {}) {
 
     // Skip directory entries.
     if (name.endsWith('/')) continue;
+    // Zip-slip protection: reject entry names that escape the extraction root.
+    if (name.includes('../') || name.startsWith('/') || name.startsWith('\\')) {
+      throw new Error(`Entry "${name}" chứa đường dẫn traversal — có thể là tệp ZIP độc hại`);
+    }
     if (
       compressedSize === U32_MAX ||
       uncompressedSize === U32_MAX ||
@@ -136,19 +147,34 @@ function readZipEntries(buf, opts = {}) {
     }
     const compressed = buf.slice(dataStart, dataEnd);
 
+    if (uncompressedSize > MAX_ENTRY_SIZE) {
+      throw new Error(
+        `Entry "${name}" kích thước giải nén (${uncompressedSize} bytes) vượt quá giới hạn an toàn (${MAX_ENTRY_SIZE} bytes)`
+      );
+    }
+
     let raw;
     if (compressionMethod === 0) {
       raw = compressed;
     } else if (compressionMethod === 8) {
-      raw = zlib.inflateRawSync(compressed);
+      raw = zlib.inflateRawSync(compressed, { maxOutputLength: MAX_ENTRY_SIZE });
     } else {
       throw new Error(
         `Entry "${name}" dùng compression method ${compressionMethod} (không hỗ trợ — chỉ hỗ trợ STORE và DEFLATE)`
       );
     }
 
-    if (raw.length !== uncompressedSize) {
-      // Not strictly fatal, but worth noting.
+    if (raw.length > MAX_ENTRY_SIZE) {
+      throw new Error(
+        `Entry "${name}" giải nén vượt quá ${MAX_ENTRY_SIZE} bytes — có thể là zip bomb`
+      );
+    }
+
+    totalInflated += raw.length;
+    if (totalInflated > MAX_TOTAL_INFLATED) {
+      throw new Error(
+        `Tổng kích thước giải nén vượt quá ${MAX_TOTAL_INFLATED} bytes — có thể là zip bomb`
+      );
     }
 
     out.push({
